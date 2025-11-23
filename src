@@ -1,0 +1,159 @@
+### PART 1: VARIABLES & INITIALIZATION
+
+variable N          index 50      # Polymer length
+variable E          index 5.0     # Electric field strength
+variable C_size     index 3.0     # Crowder diameter (Sigma)
+variable P_size     index 2.5     # Pore size
+variable n_crowders equal 2000    # Number of crowders per side
+variable simname    string "${N}-${E}-${C_size}-${P_size}"
+variable y_up       equal  v_P_size/2.0 # For pore coordinates
+variable y_down     equal -v_P_size/2.0
+
+# Interaction Calculations
+# Crowder-Crowder Cutoff (2.5 * Sigma)
+variable C_cut      equal  v_C_size*2.5
+
+# Wall-Crowder Mixing Rules (Arithmetic Mean for Sigma)
+# Wall (Type 4) Size = 1.0, Crowder (Type 2,3) Size = 3.0
+# Mix Sigma = (1.0 + 3.0) / 2 = 2.0
+variable mix_sigma  equal  (1.0+v_C_size)/2.0
+variable mix_cut    equal  1.12246*v_mix_sigma  # WCA cut for mixed interaction
+
+# Overlap deletion distances
+variable del_dist   equal  v_C_size*1.2
+
+log         ${simname}.dat
+shell       mkdir Movie
+
+dimension   2
+units       lj
+atom_style  molecular
+boundary    f f p
+
+### PART 2: ATOM CREATION & GEOMETRY
+### Read polymer, create wall atoms, create crowders
+
+# Read Polymer (Type 1)
+read_data   poly_${N}.data
+group       polymer type 1
+
+# Set mass for all atom types (1, 2, 3, 4)
+mass        * 1
+
+# Create Wall Atoms (Type 4)
+# Define regions for the wall (two blocks with a gap/pore in the middle)
+region      wall_up   block -0.5 0.5 ${y_up} 69.0 -0.1 0.1 units box
+region      wall_down block -0.5 0.5 -69.0 ${y_down} -0.1 0.1 units box
+region      wall_region union 2 wall_up wall_down
+
+lattice     sq 1.0
+create_atoms 4 region wall_region
+group       wall type 4
+
+# Crowder molecules, Left side (Type 2) and Right side (Type 3)
+region      left_half  block -67.0 -1.5 -67.0 67.0 -0.1 0.1 units box
+region      right_half block  1.5  67.0 -67.0 67.0 -0.1 0.1 units box
+
+create_atoms 2 random ${n_crowders} 12345 left_half
+create_atoms 3 random ${n_crowders} 54321 right_half
+group       solvent type 2 3
+
+# Only Polymer and Solvent should move during integration
+group       mobile union polymer solvent
+
+### PART 3: FORCE FIELDS & INTERACTIONS
+### Define Bonds, Angles, and Pairwise Potentials
+
+bond_style  fene
+bond_coeff  1 100.0 1.5 1.0 1.0
+
+angle_style cosine
+angle_coeff 1 5
+
+pair_style  lj/cut 10.0
+
+# Standard Interactions (Sigma=1.0, WCA Cutoff)
+# Polymer-Polymer (1-1), Wall-Wall (4-4), Polymer-Wall (1-4)
+pair_coeff  * * 1.0 1.0 1.12246
+
+# Big Crowder Self-Interactions (Type 2 & 3)
+pair_coeff  2 2 1.0 ${C_size} ${C_cut}
+pair_coeff  3 3 1.0 ${C_size} ${C_cut}
+pair_coeff  2 3 1.0 ${C_size} ${C_cut}
+
+# Polymer - Crowder Interactions (Mixed)
+# Sigma = (1.0 + 3.0) / 2 = 2.0
+pair_coeff  1 2 1.0 ${mix_sigma} ${mix_cut}
+pair_coeff  1 3 1.0 ${mix_sigma} ${mix_cut}
+
+# Wall - Crowder Interactions (Mixed)
+pair_coeff  2 4 1.0 ${mix_sigma} ${mix_cut}
+pair_coeff  3 4 1.0 ${mix_sigma} ${mix_cut}
+
+# Neighbor Lists
+neighbor    2.0 bin
+neigh_modify every 1 delay 0 check yes
+special_bonds fene
+
+### PART 4: MINIMIZATION & CLEANUP
+### Remove overlaps and minimize energy
+
+# Delete Overlapping Atoms
+delete_atoms overlap 2.5 solvent solvent
+delete_atoms overlap 1.2 wall polymer
+delete_atoms overlap ${del_dist} solvent polymer
+
+# Reflect particles at the box edges
+fix         bbox all wall/reflect xlo -69.0 xhi 69.0 ylo -69.0 yhi 69.0
+
+# Freeze wall atoms during minimization so they don't drift
+fix         freeze_wall wall setforce 0.0 0.0 0.0
+minimize    1.0e-4 1.0e-6 10000 100000
+unfix       freeze_wall
+
+### PART 5: EQUILIBRATION
+### Relax the system with soft limits before main run
+
+reset_timestep 0
+timestep    0.001
+
+# Enforce 2D simulation
+fix         2D all enforce2d
+
+# Use nve/limit to handle remaining high-energy overlaps gently
+fix         1 mobile nve/limit 0.05
+fix         2 mobile langevin 1.0 1.0 1.0 437
+
+run         10000
+
+unfix       1
+unfix       2
+
+### PART 6: PRODUCTION RUN
+### Apply Electric Field and Run Dynamics
+
+# Main Integrator
+fix         1 mobile nve
+fix         2 mobile langevin 1.0 1.0 1.0 437
+
+# Apply force E only when polymer is inside the pore region
+region      pore_field block -1.0 1.0 ${y_down} ${y_up} -0.1 0.1 units box
+fix         3 polymer addforce ${E} 0.0 0.0 region pore_field
+
+# Output Settings
+reset_timestep 0
+compute     min_x polymer reduce min x
+variable    tail_pos equal c_min_x
+
+thermo_style custom step c_min_x
+thermo      1000
+dump        mydmp all atom 500 ./Movie/movie_${simname}.dat
+
+# Stop Condition
+# Halt simulation if the tail of the polymer crosses x > 2.0
+fix         stop_check all halt 100 v_tail_pos > 2.0 error continue
+
+# Run
+run         200000
+
+print "Simulation ${simname} complete."
