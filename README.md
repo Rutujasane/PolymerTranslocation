@@ -1,5 +1,7 @@
 # Polymer Translocation
+<img width="600" height="300" alt="image" src="https://github.com/user-attachments/assets/d67ff6eb-6e61-4e49-bb13-4272923f881f" />
 
+Image Ref: https://doi.org/10.1039/C4SM01819B
 ## Overview
 This repository contains LAMMPS input script, data files, and analysis scripts for simulating polymer translocation through a nanopore under the influence of an electric field and crowding agents.
 
